@@ -19,6 +19,8 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
+This fork tracks the original Guard in `main` and ships the FlClashX version from `flclashx`. [Merge upstream updates into the fork](docs/UPSTREAM.md).
+
 <p align="center">
   <img src="docs/images/banner.svg" width="100%" alt="FlClashX Egress Guard: when FlClashX drops, the public internet locks while the LAN keeps working">
 </p>
