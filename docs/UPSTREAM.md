@@ -6,9 +6,9 @@
 
 GitHub Actions checks upstream daily at 03:17 UTC. You can also select **Run workflow** in [Sync upstream Guard](https://github.com/decemlabs/flclashx-egress-guard/actions/workflows/sync-upstream.yml) on `flclashx`. A manual run also checks the current build when there are no new commits.
 
-When upstream advances, the workflow fast-forwards the fork's `main` and prepares a merge on top of `flclashx`. It runs the project checks, builds the Apple Silicon app and verifies its signature. After the checks pass, a pull request points to the exact tested commit and links to the ZIP in the workflow run's artifacts.
+When upstream advances, the workflow prepares a merge on top of `flclashx`. It runs the project checks, builds the Apple Silicon app and verifies its signature. After all checks pass, it updates `main` to upstream and `flclashx` to the tested merge in a single Git push. The ZIP is available in the workflow run's artifacts.
 
-Review the pull request and use **Create a merge commit** so Git records the original upstream history. If `flclashx` has moved since the pull request was opened, run the workflow again to test against its current head. If the merge conflicts or any check fails, open the failed job's log. For a conflict, use the manual steps below. On public repositories GitHub can disable a schedule after 60 days without repository activity. Re-enable the workflow from the Actions page if needed.
+If the merge conflicts, a check fails or either fork branch moves during verification, the workflow leaves both branches alone. Open the failed job's log for details. For a conflict, use the manual steps below. On public repositories GitHub can disable a schedule after 60 days without repository activity. Re-enable the workflow from the Actions page if needed.
 
 ## Manual updates and conflicts
 
@@ -18,12 +18,11 @@ For a fresh clone of the fork, add the upstream remote once:
 git remote add upstream https://github.com/madgiraffe1/flclash-egress-guard.git
 ```
 
-Start with a clean working tree. Update the fork's `main` branch and prepare the merge in a local branch based on `flclashx`:
+Start with a clean working tree and prepare the merge in a local branch based on `flclashx`:
 
 ```sh
 git fetch upstream
 git fetch origin
-git push origin refs/remotes/upstream/main:refs/heads/main
 git switch -c merge-upstream origin/flclashx
 git merge --no-edit upstream/main
 ```
@@ -39,10 +38,10 @@ sh tests/check.sh
 
 Before installing a merged build that changes the firewall or reconnect logic, check that quitting FlClashX locks the public internet and starting it again restores access without opening Guard. If boot protection changed, also verify the lock at startup and reconnect after login.
 
-Publish the reviewed merge with a normal push. The push fails if `flclashx` advanced since you fetched it:
+Publish both branches in one push. If either update would overwrite changes on GitHub, Git rejects both:
 
 ```sh
-git push origin HEAD:refs/heads/flclashx
+git push --atomic origin refs/remotes/upstream/main:refs/heads/main HEAD:refs/heads/flclashx
 git switch flclashx
 git merge --ff-only origin/flclashx
 git branch -d merge-upstream

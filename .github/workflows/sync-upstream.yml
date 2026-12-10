@@ -16,15 +16,15 @@ env:
 
 jobs:
   prepare:
-    name: Check upstream and update main
+    name: Prepare the upstream merge
     if: github.repository == 'decemlabs/flclashx-egress-guard' && github.ref == 'refs/heads/flclashx'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: read
+      contents: read
     outputs:
       upstream: ${{ steps.compare.outputs.upstream }}
+      mirror: ${{ steps.compare.outputs.mirror }}
       candidate: ${{ steps.compare.outputs.candidate }}
       update: ${{ steps.compare.outputs.update }}
     steps:
@@ -32,35 +32,23 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: false
+          persist-credentials: false
       - name: Compare original and fork
         id: compare
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           git fetch --no-tags "$UPSTREAM_URL" refs/heads/main
           upstream=$(git rev-parse FETCH_HEAD)
-          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          mirror=$(git rev-parse origin/main)
 
-          if ! git merge-base --is-ancestor origin/main "$upstream"; then
+          if ! git merge-base --is-ancestor "$mirror" "$upstream"; then
             echo "::error::The fork's main cannot be fast-forwarded to upstream. Check both histories."
             exit 1
           fi
-          if [ "$(git rev-parse origin/main)" != "$upstream" ]; then
-            git push origin "$upstream:refs/heads/main"
-          fi
 
           candidate=$(sh .github/upstream-candidate.sh "$GITHUB_SHA" "$upstream")
-          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
-          if [ "$candidate" = "$GITHUB_SHA" ]; then
+          printf 'upstream=%s\nmirror=%s\ncandidate=%s\n' "$upstream" "$mirror" "$candidate" >> "$GITHUB_OUTPUT"
+          if [ "$candidate" = "$GITHUB_SHA" ] && [ "$mirror" = "$upstream" ]; then
             echo 'The fork already contains upstream main.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          branch="sync/upstream-$candidate"
-          review=$(gh pr list --repo "$GITHUB_REPOSITORY" --base flclashx --head "$branch" \
-            --state all --json url --jq '.[0].url // empty')
-          if [ -n "$review" ]; then
-            printf 'This update already has a pull request: %s\n' "$review" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo 'update=true' >> "$GITHUB_OUTPUT"
@@ -108,14 +96,13 @@ jobs:
           retention-days: 30
 
   publish:
-    name: Open a pull request for the checked update
+    name: Update both branches after verification
     needs: [prepare, verify]
-    if: needs.prepare.outputs.update == 'true'
+    if: needs.prepare.outputs.update == 'true' && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -123,8 +110,8 @@ jobs:
           fetch-tags: false
       - name: Publish the tested commit
         env:
-          GH_TOKEN: ${{ github.token }}
           UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream }}
+          MIRROR_SHA: ${{ needs.prepare.outputs.mirror }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate }}
         run: |
           git fetch --no-tags "$UPSTREAM_URL" "$UPSTREAM_SHA"
@@ -134,16 +121,19 @@ jobs:
             exit 1
           fi
 
-          git fetch --no-tags origin refs/heads/flclashx
-          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
-            echo '::error::flclashx moved during verification. Start a new run to test against its current head.'
+          git fetch --no-tags origin \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/flclashx:refs/remotes/origin/flclashx
+          if [ "$(git rev-parse origin/main)" != "$MIRROR_SHA" ] || \
+            [ "$(git rev-parse origin/flclashx)" != "$GITHUB_SHA" ]; then
+            echo '::error::A fork branch moved during verification. Start a new run against the current branches.'
             exit 1
           fi
 
-          branch="sync/upstream-$candidate"
-          git push origin "$candidate:refs/heads/$branch"
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body=$(printf 'Merges original Guard commit `%s` into `flclashx`.\n\nThe repository tests, Apple Silicon build, and macOS signature check passed. The ZIP is attached to the [workflow run](%s).\n\nReview the merge before installing. Firewall behavior and reconnect still need a live FlClashX check on macOS.' "$UPSTREAM_SHA" "$run_url")
-          review=$(gh pr create --repo "$GITHUB_REPOSITORY" --base flclashx --head "$branch" \
-            --title "Merge upstream Guard ${UPSTREAM_SHA:0:12}" --body "$body")
-          printf 'Checked upstream update: %s\n' "$review" >> "$GITHUB_STEP_SUMMARY"
+          # Both updates must be fast-forwards, even when using a lease to detect a race.
+          git merge-base --is-ancestor "$MIRROR_SHA" "$UPSTREAM_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" "$candidate"
+          git push --atomic \
+            --force-with-lease="refs/heads/main:$MIRROR_SHA" \
+            --force-with-lease="refs/heads/flclashx:$GITHUB_SHA" \
+            origin "$UPSTREAM_SHA:refs/heads/main" "$candidate:refs/heads/flclashx"
