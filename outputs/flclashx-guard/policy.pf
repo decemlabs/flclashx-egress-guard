@@ -6,7 +6,7 @@ pass out quick inet to 224.0.0.0/24 flags any no state label "fcg-link4"
 pass out quick inet proto udp from any port 68 to 255.255.255.255 port 67 no state label "fcg-dhcp"
 pass out quick inet6 to { fc00::/7, fe80::/10, ff01::/16, ff02::/16 } flags any no state label "fcg-lan6"
 
-# One rule per address on the positively identified FlClash TUN.
+# One rule per address on the positively identified FlClashX TUN.
 @TUN_PASSES@
 # Fragments without a transport header cannot establish a socket identity.
 block drop out quick all fragment label "fcg-fragment"

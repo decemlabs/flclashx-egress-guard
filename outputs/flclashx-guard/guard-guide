@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Desktop controls and connectivity checks for the FlClash egress guard."""
+"""Desktop controls and connectivity checks for FlClashX Egress Guard."""
 
 import concurrent.futures
 import contextlib
@@ -26,14 +26,19 @@ LOG = Path.home() / "Library/Logs/FlClashEgressGuard/保护日志.txt"
 MARKER = Path(tempfile.gettempdir()) / f"flclash-trial-guide-{os.getuid()}.pid"
 GUIDE_ID = str(os.getpid())
 HOST = "1.1.1.1"
-SITES = (("Google", "https://www.google.com/"), ("抖音", "https://www.douyin.com/"))
+SITES = (("Cloudflare", f"https://{HOST}/cdn-cgi/trace"),
+         ("Google", "https://www.google.com/generate_204"))
 NIC = "en0"
 TIMEOUT = 6
-PANEL = (GUARD.parents[2] if GUARD.parent.name == "Resources" and GUARD.parents[1].name == "Contents"
-         and GUARD.parents[2].name != "Approved.app"
-         else Path.home() / "Applications/FlClash 出网保护.app")
+AUTO_TUN_TIMEOUT = 90
+if (GUARD.parent.name == "Resources" and GUARD.parents[1].name == "Contents"
+        and GUARD.parents[2].name != "Approved.app"):
+    PANEL = GUARD.parents[2]
+else:
+    PANEL = runpy.run_path(str(GUARD))["installed_panel"](Path.home())
 LOGIN_LABEL = "local.flclash-egress-guard.panel"
 LOGIN_FILE = Path.home() / "Library/LaunchAgents" / (LOGIN_LABEL + ".plist")
+AUTO_FLAG = Path.home() / "Library/Application Support/FlClashEgressGuard/auto-reconnect"
 
 
 class Cancelled(Exception):
@@ -160,10 +165,11 @@ def site_results(pending, phase, expect_offline=False):
                 "error": ("curl 完成检测", False),
             }[outcome]
             log_result(f"{phase} · {name} · {detail}", passed)
-    if APP_MODE and phase == "日常保护" and not all(outcomes):
+    verified = all(outcomes) if expect_offline else any(outcomes)
+    if APP_MODE and phase == "日常保护" and not verified:
         failed = "、".join(name for (name, _), ok in zip(pending, outcomes) if not ok)
-        app_request("issue", failed + " 没有返回网页。请检查 FlClash 里选用的节点，再点「重试」。")
-    return all(outcomes)
+        app_request("issue", failed + " 没有返回 HTTPS 响应。请检查 FlClashX 里选用的节点，再点「重试」。")
+    return verified
 
 
 def ready():
@@ -173,7 +179,7 @@ def ready():
 
 
 def restored():
-    if not result("恢复后 · FlClash 已就绪", ready()):
+    if not result("恢复后 · FlClashX 已就绪", ready()):
         return False
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         return site_results(site_requests(pool), "恢复后")
@@ -215,7 +221,7 @@ def change(action, label):
         p = controller(action)
     if p.returncode:
         for clue, detail in (("正在运行", "等待旧窗口与核心完全退出"),
-                             ("无法确认", "核对现有进程"), ("尚未确认 GUI", "确认 FlClash 窗口已打开"),
+                             ("无法确认", "核对现有进程"), ("尚未确认 GUI", "确认 FlClashX 窗口已打开"),
                              ("另一个特权进程", "检查专用身份是否仅由核心持有"),
                              ("专用组", "核对专用身份"), ("TUN", "核对虚拟网卡"),
                              ("活动过滤规则", "核对现有防火墙规则"), ("连接状态", "核对现有连接状态")):
@@ -238,19 +244,39 @@ def guide_session():
                 MARKER.unlink(missing_ok=True)
 
 
-def launch_info(engine):
+def dedicated_gid(engine):
+    try:
+        return grp.getgrnam(engine["GROUP"]).gr_gid
+    except KeyError:
+        return None
+
+
+def ordinary_client_pid(engine, rows, gid):
+    guis = [p for p in rows if p.path == engine["GUI"]]
+    if len(guis) != 1:
+        return None
+    gui = guis[0]
+    if gui.ruid == gui.euid == engine["gui_owner"]() and gui.egid != gid:
+        return gui.pid
+    return None
+
+
+def launch_info(engine, rows=None):
     # The unprivileged guide needs only process and directory-service reads.
     # The privileged enable command independently checks ownership before loading rules.
     try:
-        rows = engine["processes"]()
+        if rows is None:
+            rows = engine["processes"]()
     except engine["GuardError"]:
         return "unknown", 0
-    if not any(p.path in (engine["GUI"], engine["CORE"]) for p in rows):
+    if not any(p.path in engine["CLIENT_PATHS"] for p in rows):
         return "closed", 0
+    gid = dedicated_gid(engine)
+    if gid is None:
+        return "ordinary", 0
     try:
-        gid = grp.getgrnam(engine["GROUP"]).gr_gid
         core = engine["pair"](gid, rows)
-    except (KeyError, engine["GuardError"]):
+    except engine["GuardError"]:
         return "ordinary", 0
     return "dedicated", core.pid
 
@@ -265,20 +291,39 @@ def daily_enabled(text):
 
 
 def check_sites_and_rules():
-    step(4, "防火墙规则已生效。正在检查 Google 和抖音能否打开。")
+    step(4, "防火墙规则已生效。正在检查公网 HTTPS 连接。")
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         if not site_results(site_requests(pool), "日常保护"):
             return False
     if not daily_enabled(status()):
         return result("日常保护 · 网站检查后仍就绪", False)
-    print("日常保护已开启，Google 和抖音均可访问。")
+    print("日常保护已开启，公网 HTTPS 连接已验证。")
     return True
 
 
-def daily():
+def wait_for_automatic_tun(engine):
+    gid = dedicated_gid(engine)
+    deadline = time.monotonic() + AUTO_TUN_TIMEOUT
+    while time.monotonic() < deadline:
+        if not owns_guide():
+            raise Cancelled()
+        if not any(p.path == engine["GUI"] and p.egid == gid for p in engine["processes"]()):
+            return False
+        if controller("preview").returncode == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+def daily(automatic_pid=None):
+    engine = runpy.run_path(str(GUARD))
+    if automatic_pid is not None:
+        if not AUTO_FLAG.is_file() or ordinary_client_pid(
+                engine, engine["processes"](), dedicated_gid(engine)) != automatic_pid:
+            return True
     with guide_session():
         if not APP_MODE:
-            print("日常保护生效后，退出 FlClash 就会锁住公网。开机是否自动保护，可用「开机保护.command」单独设置。")
+            print("日常保护生效后，退出 FlClashX 就会锁住公网。开机是否自动保护，可用「开机保护.command」单独设置。")
             print("需要回到原来的上网方式，双击同一文件夹里的「恢复上网.command」。")
             input("如果现在要开启，请按回车。若出现 Password，输入 Mac 登录密码再按回车。")
         step(1, "正在读取本机防火墙规则。")
@@ -299,7 +344,7 @@ def daily():
             result("登录后接通前 · 读到本次开机启动项的锁定记录", True)
         if "公网出口已锁定（开机保护）" in current:
             step(1, "正在检查开机保护是否已经阻断公网直连。")
-            print("检测到开机保护。先检查接通 FlClash 前公网是否已锁住。")
+            print("检测到开机保护。先检查接通 FlClashX 前公网是否已锁住。")
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
                 direct = pool.submit(tcp, True)
                 sites = site_requests(pool)
@@ -307,32 +352,55 @@ def daily():
                 offline = site_results(sites, "登录后接通前", expect_offline=True)
             if not (bound and offline):
                 return False
-        step(2, "正在检查 FlClash 的启动身份和虚拟网卡。")
-        mode = launch_mode()
+        step(2, "正在检查 FlClashX 的启动身份和虚拟网卡。")
+        try:
+            engine["require_client_installed"]()
+        except engine["GuardError"] as exc:
+            if APP_MODE:
+                app_request("issue", str(exc))
+            else:
+                print(exc)
+            return False
+        mode, _ = launch_info(engine)
         if mode == "unknown":
-            return result("日常保护 · 读取 FlClash 状态", False)
+            return result("日常保护 · 读取 FlClashX 状态", False)
+        if automatic_pid is not None and mode == "closed":
+            return True
         if mode != "dedicated":
-            step(2, "正在锁住公网，准备以专用身份打开 FlClash。")
+            step(2, "正在锁住公网，准备以专用身份打开 FlClashX。")
             if not change("lock", "日常保护 · 切换前锁住公网"):
                 return False
             if mode == "ordinary":
-                ask("现在点右上角的 FlClash 图标，选「退出」。图标消失后，在这里按回车重新打开。",
-                    "请点菜单栏的 FlClash 图标，选「退出」。图标消失后回到这里点「继续」。公网已锁住。")
+                if automatic_pid is not None:
+                    if ordinary_client_pid(engine, engine["processes"](), dedicated_gid(engine)) != automatic_pid:
+                        return True
+                    step(2, "公网已锁住。正在重新启动 FlClashX 以接通保护。")
+                    if not app_request("quit-flclashx", str(automatic_pid)).get("ok"):
+                        app_request("issue", "无法自动退出 FlClashX。请从菜单栏退出后再点「重试」。")
+                        return False
+                else:
+                    ask("现在点右上角的 FlClashX 图标，选「退出」。图标消失后，在这里按回车重新打开。",
+                        "请点菜单栏的 FlClashX 图标，选「退出」。图标消失后回到这里点「继续」。公网已锁住。")
                 # The menu icon can disappear a little before the core exits.
-                for _ in range(10):
-                    if launch_mode() == "closed":
+                for _ in range(40 if automatic_pid is not None else 10):
+                    if launch_info(engine)[0] == "closed":
                         break
                     time.sleep(.25)
             elif not APP_MODE:
-                input("FlClash 已关闭。按回车用保护方式打开它。")
-            step(2, "正在以专用身份打开 FlClash。")
-            if not change("start", "日常保护 · 以专用身份打开 FlClash"):
+                input("FlClashX 已关闭。按回车用保护方式打开它。")
+            step(2, "正在以专用身份打开 FlClashX。")
+            if not change("start", "日常保护 · 以专用身份打开 FlClashX"):
                 return False
-        step(2, "正在检查 FlClash 的虚拟网卡（TUN）。")
-        tun_ready = controller("preview").returncode == 0 if APP_MODE else ready()
-        if not tun_ready:
-            ask("等 FlClash 窗口显示 TUN（虚拟网卡）已开启，再回到这里按回车。",
-                "请打开 FlClash，确认「虚拟网卡（TUN）」开关已开启，再回到这里点「继续」。")
+        step(2, "正在检查 FlClashX 的虚拟网卡（TUN）。")
+        if automatic_pid is not None:
+            if not wait_for_automatic_tun(engine):
+                result("自动重连 · 核对虚拟网卡", False)
+                app_request("issue", "FlClashX 未能启动虚拟网卡（TUN）。请检查 FlClashX 后再点「重试」。")
+                return False
+            result("自动重连 · 核对虚拟网卡", True)
+        elif not (controller("preview").returncode == 0 if APP_MODE else ready()):
+            ask("等 FlClashX 窗口显示 TUN（虚拟网卡）已开启，再回到这里按回车。",
+                "请打开 FlClashX，确认「虚拟网卡（TUN）」开关已开启，再回到这里点「继续」。")
         step(3, "正在加载出网保护规则，并从系统读回结果。")
         if not change("enable", "日常保护 · 加载保护规则"):
             return False
@@ -367,10 +435,14 @@ def login_ready():
     return not login_disabled(domain) and launchctl("print", domain + "/" + LOGIN_LABEL).returncode == 0
 
 
+def login_wanted(engine):
+    return AUTO_FLAG.is_file() or engine["boot_registered"]()
+
+
 def sync_login():
     """Run as the desktop user, including when called by the root PF controller."""
     engine = runpy.run_path(str(GUARD))
-    wanted = engine["boot_registered"]()
+    wanted = login_wanted(engine)
     domain = "gui/" + str(os.getuid())
     target = domain + "/" + LOGIN_LABEL
     job = login_job()
@@ -411,28 +483,60 @@ def sync_login():
 def login_open():
     # Also honor recovery performed with a previously installed controller.
     engine = runpy.run_path(str(GUARD))
-    if not engine["boot_registered"]():
+    if not login_wanted(engine):
         return True
-    binary = str(PANEL / "Contents/MacOS/FlClashGuard")
+    info = plistlib.loads((PANEL / "Contents/Info.plist").read_bytes())
+    binary = str(PANEL / "Contents/MacOS" / info["CFBundleExecutable"])
     if any(p.path == binary and p.euid == os.getuid() for p in engine["processes"]()):
         return True
-    result = subprocess.run(["/usr/bin/open", "-g", "-a", str(PANEL), "--args", "--menu-bar"],
+    result = subprocess.run(["/usr/bin/open", "-g", "-a", str(PANEL)],
                             capture_output=True, timeout=8)
     return result.returncode == 0
+
+
+def stop_automatic():
+    AUTO_FLAG.unlink(missing_ok=True)
+    return sync_login()
+
+
+def desktop_automatic(action):
+    enabling = action == "auto-on"
+    if enabling:
+        if not status():
+            return False
+        already_enabled = AUTO_FLAG.is_file()
+        AUTO_FLAG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        AUTO_FLAG.touch(mode=0o600)
+        try:
+            ok = sync_login()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            ok = False
+        if not ok and not already_enabled:
+            stop_automatic()
+    else:
+        ok = stop_automatic()
+    if not ok:
+        print("无法同步自动重连的登录启动项。")
+        return False
+    print("已开启自动重连。" if enabling else "已关闭自动重连。")
+    return True
 
 
 def desktop_snapshot():
     engine = runpy.run_path(str(GUARD))
     registration = ("on" if engine["boot_registered"]() else
                     "partial" if engine["boot_owned"]() else "off")
-    mode, pid = launch_info(engine)
+    rows = engine["processes"]()
+    mode, pid = launch_info(engine, rows)
+    automatic = AUTO_FLAG.is_file()
+    normal_pid = ordinary_client_pid(engine, rows, dedicated_gid(engine)) if automatic else None
     try:
         revision = engine["DB"].stat().st_mtime_ns
     except FileNotFoundError:
         revision = 0
     # The signed UI reads the TUN and watcher from the system controller's verified status.
     print(json.dumps(dict(boot=registration, login=login_ready(), mode=mode, core=pid,
-                          identity=f"{pid}/{revision}")))
+                          identity=f"{pid}/{revision}", automatic=automatic, ordinaryPID=normal_pid)))
     return True
 
 
@@ -456,7 +560,7 @@ def desktop_boot(action):
     registered = runpy.run_path(str(GUARD))["boot_registered"]()
     if not result(name, registered == enabling):
         return False
-    print("开机保护已登记，登录后将自动显示菜单栏盾牌。" if enabling else "已取消开机保护和菜单栏登录启动，本次日常保护继续。")
+    print("开机保护已登记，登录后将自动显示菜单栏盾牌。" if enabling else "已取消开机保护，本次日常保护继续。")
     return True
 
 
@@ -474,15 +578,17 @@ def desktop_recover():
     if ready():
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             site_results(site_requests(pool), "恢复后")
-    message = "已解除出网限制并取消开机保护。"
+    message = "已解除出网限制并关闭开机保护和自动重连。"
     if not clean:
-        message += "等你下次手动退出 FlClash 后，可再次点「解除全部保护」清理专用组。"
+        message += "等你下次手动退出 FlClashX 后，可再次点「解除全部保护」清理专用组。"
     print(message)
     return True
 
 
 def main():
     os.umask(0o077)
+    if APP_MODE and os.geteuid() != 0 and len(sys.argv) == 4 and sys.argv[2] == "daily-auto":
+        return sys.argv[3].isdecimal() and daily(automatic_pid=int(sys.argv[3]))
     if APP_MODE and os.geteuid() != 0 and len(sys.argv) == 3:
         action = sys.argv[2]
         if action in ("boot-on", "boot-off", "recover"):
@@ -494,7 +600,9 @@ def main():
                     pass  # The change already finished; rule verification is optional.
             return ok
         jobs = {"snapshot": desktop_snapshot, "status": desktop_status,
-                "daily": daily, "login": login_open, "sync-login": sync_login}
+                "daily": daily, "login": login_open, "sync-login": sync_login,
+                "auto-on": lambda: desktop_automatic(action), "auto-off": lambda: desktop_automatic(action),
+                "stop-auto": stop_automatic}
         return action in jobs and jobs[action]()
     jobs = {"daily": daily, "cancel": cancel_guide, "restored": restored}
     if os.geteuid() == 0 or len(sys.argv) != 2 or sys.argv[1] not in jobs:

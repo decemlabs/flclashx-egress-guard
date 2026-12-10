@@ -13,19 +13,16 @@ enum GuardMessages {
          "通过：当前核心持有 %@；联网和锁定两套规则均通过 pfctl -n。"),
         (#"^锁定原因  (.+)$"#, "锁定原因  %@"),
         (#"^用法：egress-guard (.+)$"#, "用法：egress-guard %@"),
-        (#"^(.+) 没有返回网页。请检查 FlClash 里选用的节点，再点「重试」。$"#,
-         "%@ 没有返回网页。请检查 FlClash 里选用的节点，再点「重试」。")
+        (#"^(.+) 没有返回 HTTPS 响应。请检查 FlClashX 里选用的节点，再点「重试」。$"#,
+         "%@ 没有返回 HTTPS 响应。请检查 FlClashX 里选用的节点，再点「重试」。")
     ]
 
-    static func localize(_ raw: String, language: String, resources: Bundle,
-                         additionalLookup: ((String) -> String?)? = nil) -> String {
-        guard !language.hasPrefix("zh"),
-              let folder = resources.url(forResource: language, withExtension: "lproj"),
-              let bundle = Bundle(url: folder) else { return raw }
-
+    static func localize(_ raw: String, resources: Bundle) -> String {
         func lookup(_ key: String) -> String? {
-            let value = bundle.localizedString(forKey: key, value: key, table: "GuardMessages")
-            return value == key ? additionalLookup?(key) : value
+            let value = resources.localizedString(forKey: key, value: key, table: "GuardMessages")
+            if value != key { return value }
+            let label = resources.localizedString(forKey: key, value: key, table: "Localizable")
+            return label == key ? nil : label
         }
 
         func translate(_ text: String) -> String {

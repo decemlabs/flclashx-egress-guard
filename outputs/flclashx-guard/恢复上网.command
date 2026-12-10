@@ -22,13 +22,13 @@ if /usr/bin/sudo -n ./egress-guard rollback >/dev/null 2>&1; then
     log_result '手动恢复 · 清理临时设置' '通过'
 else
     log_result '手动恢复 · 清理临时设置' '不通过'
-    printf '%s\n' '临时设置尚未清完，出网限制已经解除。以后手动退出 FlClash 时，再双击一次这个文件即可重试清理。'
+    printf '%s\n' '临时设置尚未清完，出网限制已经解除。以后手动退出 FlClashX 时，再双击一次这个文件即可重试清理。'
 fi
 if ! ./egress-guard preview >/dev/null 2>&1; then
-    printf '%s\n' '如果 FlClash 已经退出，请你自己用平常的图标打开。'
+    printf '%s\n' '如果 FlClashX 已经退出，请你自己用平常的图标打开。'
     printf '%s\n' '等它打开后按回车，记录 Google 和抖音的恢复结果。现在关窗口也不会重新断网。'
     IFS= read -r reply || exit 0
 fi
 printf '%s\n' '正在复测 Google 和抖音。'
 ./guard-guide restored
-printf '%s\n' '可在「FlClash 出网保护」App 里点「查看日志」。'
+printf '%s\n' '可在「FlClashX Egress Guard」App 里点「查看日志」。'

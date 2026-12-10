@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""macOS PF guard for FlClash, with optional locked-at-boot registration."""
+"""macOS PF guard for FlClashX, with optional locked-at-boot registration."""
 
 import contextlib
 import dataclasses
@@ -22,8 +22,10 @@ import time
 import uuid
 
 
-GUI = "/Applications/FlClash.app/Contents/MacOS/FlClash"
-CORE = GUI + "Core"
+GUI = "/Applications/FlClashX.app/Contents/MacOS/FlClashX"
+# FlClashX uses a setuid copy outside the app bundle when TUN is authorized.
+CORE = "/Library/Application Support/com.follow.clashx/FlClashCore"
+CLIENT_PATHS = (GUI, CORE, str(Path(GUI).with_name(Path(CORE).name)))
 GROUP = "_flclashguard"
 DB = Path("/private/var/db/flclash-egress-guard")
 ANCHOR = "com.apple/000.flclash-egress-guard"
@@ -35,7 +37,10 @@ BOOT_DIR = Path("/Library/Application Support/FlClashEgressGuard")
 BOOT_PLIST = Path("/Library/LaunchDaemons") / (BOOT_LABEL + ".plist")
 BOOT_CONF = Path("/etc/pf.conf")
 BOOT_POLICY = Path("/etc/pf.anchors") / BOOT_LABEL
+# The ownership marker also identifies boot registrations from earlier builds.
 BOOT_MARK = b"FlClash Egress Guard boot installation v1\n"
+PANEL_NAME = "FlClashX Egress Guard.app"
+LEGACY_PANEL_NAME = "FlClash 出网保护.app"
 HOOK = r'^anchor "com\.apple/\*"\s*(?:all)?\s*$'
 LOCAL4 = tuple(map(ipaddress.ip_network, (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -124,7 +129,7 @@ def group_id(create=False):
         expected = expected or {"uuid": str(uuid.uuid4()).upper()}
         json_save("group.json", expected)
         command(["/usr/sbin/dseditgroup", "-q", "-o", "create", "-n", ".",
-                 "-g", expected["uuid"], "-r", "FlClash egress guard", GROUP])
+                 "-g", expected["uuid"], "-r", "FlClashX Egress Guard", GROUP])
         record = group_record()
     require(record and expected and record.get("GeneratedUID", [""])[0].upper()
             == expected["uuid"], "专用组尚未就绪，或同名组不属于本工具。")
@@ -164,15 +169,20 @@ def gui_owner():
     return uid
 
 
+def require_client_installed():
+    require(Path(GUI).is_file() and os.access(GUI, os.X_OK),
+            "请先将 FlClashX 安装到 /Applications/FlClashX.app。")
+
+
 def pair(gid, rows):
     guis = [p for p in rows if p.path == GUI]
     cores = [p for p in rows if p.path == CORE]
-    require(len(guis) == len(cores) == 1, "需要一个正在运行的 FlClash 及其核心。")
+    require(len(guis) == len(cores) == 1, "需要一个正在运行的 FlClashX 及其核心。")
     ui, core = guis[0], cores[0]
     require(core.ppid == ui.pid and ui.euid == ui.ruid == core.ruid == gui_owner()
             and core.euid == 0, "当前核心的父进程或身份不符合预期。")
     if gid is not None:
-        require(ui.egid == core.egid == gid, "当前 FlClash 未用专用组启动。")
+        require(ui.egid == core.egid == gid, "当前 FlClashX 未用专用组启动。")
         require(not any(p.euid == 0 and p.egid == gid and p.pid != core.pid for p in rows),
                 "另一个特权进程也取得了专用有效组，需要核对。")
     return core
@@ -312,6 +322,7 @@ def check_layout():
 
 
 def boot_stanza():
+    # Keep recognizing the exact stanza written by previously installed controllers.
     return (f'\n# FlClash Egress Guard (boot)\n'
             f'load anchor "{ANCHOR}" from "{BOOT_POLICY}"\n').encode()
 
@@ -413,20 +424,31 @@ def remove_boot_files():
     BOOT_DIR.rmdir()
 
 
-def sync_panel_login(required=False):
+def installed_panel(home, system_applications=Path("/Applications")):
+    personal = home / "Applications"
+    for name in (PANEL_NAME, LEGACY_PANEL_NAME):
+        for folder in (personal, system_applications):
+            panel = folder / name
+            if (panel / "Contents/Resources/guard-guide").is_file():
+                return panel
+    return personal / PANEL_NAME
+
+
+def sync_panel_login(required=False, disable_automatic=False):
     uid = os.stat("/dev/console").st_uid
     if uid <= 0:
         return
     if SCRIPT.parent.name == "Resources" and SCRIPT.parents[1].name == "Contents":
         helper = SCRIPT.with_name("guard-guide")
     else:
-        helper = Path(pwd.getpwuid(uid).pw_dir) / "Applications/FlClash 出网保护.app/Contents/Resources/guard-guide"
+        helper = installed_panel(Path(pwd.getpwuid(uid).pw_dir)) / "Contents/Resources/guard-guide"
     if not helper.is_file():
         return  # Standalone Terminal installation without the menu-bar app.
     # Only the desktop user executes the app's code and owns the LaunchAgent.
     try:
+        guide_action = "stop-auto" if disable_automatic else "sync-login"
         r = command(["/bin/launchctl", "asuser", str(uid), "/usr/bin/sudo", "-H", "-u", "#" + str(uid),
-                     "--", "/usr/bin/python3", "-I", "-B", str(helper), "--app", "sync-login"], check=False)
+                     "--", "/usr/bin/python3", "-I", "-B", str(helper), "--app", guide_action], check=False)
         ok = r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         ok = False
@@ -439,7 +461,7 @@ def sync_panel_login(required=False):
 def configure_boot():
     if boot_registered():
         sync_panel_login(required=True)
-        print("开机保护已经设置。登录后双击「开启日常保护.command」即可接通 FlClash。")
+        print("开机保护已经设置。登录后双击「开启日常保护.command」即可接通 FlClashX。")
         return
     require(not boot_owned(), "上一次开机设置尚未完成。先用「恢复上网.command」清理，再重试。")
     require(not any(os.path.lexists(p) for p in (BOOT_DIR, BOOT_POLICY, BOOT_PLIST))
@@ -475,7 +497,7 @@ def configure_boot():
         remove_boot_files()
         raise
     sync_panel_login(required=True)
-    print("已设置开机保护，下次开机自动锁住公网。登录后可以接通 FlClash。")
+    print("已设置开机保护，下次开机自动锁住公网。登录后可以接通 FlClashX。")
 
 
 def acquire_pf(s):
@@ -554,17 +576,18 @@ def run_gui(uid, gid):
 def start(desktop_uid=None):
     uid = gui_owner()
     requester = os.environ.get("SUDO_UID") if desktop_uid is None else desktop_uid
-    require(requester == str(uid), "请从当前登录的 Mac 桌面启动 FlClash。")
-    require(not any(p.path in (GUI, CORE) for p in processes()),
-            "FlClash 正在运行。切换启动身份需要你先手动退出。")
+    require(requester == str(uid), "请从当前登录的 Mac 桌面启动 FlClashX。")
+    require_client_installed()
+    require(not any(p.path in CLIENT_PATHS for p in processes()),
+            "FlClashX 正在运行。切换启动身份需要你先手动退出。")
     DB.mkdir(mode=0o700, exist_ok=True)
     with locked():
-        require(not any(p.path in (GUI, CORE) for p in processes()), "FlClash 已经在运行。")
+        require(not any(p.path in CLIENT_PATHS for p in processes()), "FlClashX 已经在运行。")
         rules = read_rules()
         require(pf_on() and re.search(HOOK, pf("-sr"), re.M) and
                 ((session(boot_id()) and 'label "fcg-deny"' in rules)
                  or (boot_rules_loaded(rules) and boot_registered()))
-                and 'label "fcg-core"' not in rules, "请先用 lock 锁住公网，再启动 FlClash。")
+                and 'label "fcg-core"' not in rules, "请先用 lock 锁住公网，再启动 FlClashX。")
         gid = group_id(create=True)
         with open(os.devnull, "rb+") as null:
             child = subprocess.Popen(
@@ -573,7 +596,7 @@ def start(desktop_uid=None):
                 start_new_session=True, stdin=null, stdout=null, stderr=null)
         for _ in range(40):
             if any(p.path == GUI and p.euid == uid and p.egid == gid for p in processes()):
-                print("FlClash 已在当前桌面以专用有效组启动。")
+                print("FlClashX 已在当前桌面以专用有效组启动。")
                 return
             if child.poll() is not None:
                 break
@@ -684,7 +707,7 @@ def enable(template, trial=False, lock_only=False, settings_fd=None):
                 "同名 anchor 已在使用；不会覆盖。")
         check_layout()
         DB.mkdir(mode=0o700, exist_ok=True)
-    require(DB.is_dir(), "先用 lock 锁住公网，再手动切换 FlClash 的启动身份。")
+    require(DB.is_dir(), "先用 lock 锁住公网，再手动切换 FlClashX 的启动身份。")
     boot = boot_id()
     with locked() as lock:
         gid = None if lock_only else group_id()
@@ -713,7 +736,7 @@ def enable(template, trial=False, lock_only=False, settings_fd=None):
             check_layout()
             if lock_only:
                 require('label "fcg-deny"' in read_rules(), "未能读回公网阻断规则。")
-                print("公网已锁定。可以手动切换 FlClash，也可用 disable 恢复出网。")
+                print("公网已锁定。可以手动切换 FlClashX，也可用 disable 恢复出网。")
                 return
             require(owned_path(gid) == path, "加载过程中核心或 TUN 已变化。")
             watcher = spawn_watcher(lock, boot, serial, gid, path, closed, settings_fd)
@@ -747,7 +770,7 @@ def disable(rollback=False):
     if owned_boot:
         remove_boot_files()
         print("开机保护已移除。")
-    sync_panel_login()
+    sync_panel_login(disable_automatic=True)
     print("本工具的出网限制已解除。")
     if not rollback or not DB.exists():
         return
@@ -755,12 +778,12 @@ def disable(rollback=False):
         if json_read("group.json") and group_record() is not None:
             gid = group_id()
             require(not any(gid in (p.egid, p.rgid) for p in processes()),
-                    "出网已恢复。请手动退出以专用组启动的 FlClash，再运行 rollback 删除组。")
+                    "出网已恢复。请手动退出以专用组启动的 FlClashX，再运行 rollback 删除组。")
             command(["/usr/sbin/dseditgroup", "-q", "-o", "delete", "-n", ".", GROUP])
         for item in ("group.json", "pf.json", "lock"):
             (DB / item).unlink(missing_ok=True)
         DB.rmdir()
-        print("专用组和本工具的系统记录已清理，可从原图标启动 FlClash。")
+        print("专用组和本工具的系统记录已清理，可从原图标启动 FlClashX。")
 
 
 def report_boot_lock(registered, running, rules):

@@ -3,14 +3,15 @@
 <plist version="1.0"><dict>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIdentifier</key><string>local.flclash.egressguard.control</string>
-  <key>CFBundleExecutable</key><string>FlClashGuard</string>
-  <key>CFBundleName</key><string>FlClash Egress Guard</string>
-  <key>CFBundleDisplayName</key><string>FlClash Egress Guard</string>
+  <key>CFBundleExecutable</key><string>FlClashXGuard</string>
+  <key>CFBundleName</key><string>FlClashX Egress Guard</string>
+  <key>CFBundleDisplayName</key><string>FlClashX Egress Guard</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
+  <key>CFBundleLocalizations</key><array><string>en</string></array>
   <key>CFBundleShortVersionString</key><string>1.2.0</string>
   <key>CFBundleVersion</key><string>4</string>
   <key>CFBundleIconFile</key><string>Guard.icns</string>
+  <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

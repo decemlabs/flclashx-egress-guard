@@ -9,6 +9,13 @@ struct Snapshot: Decodable, Equatable {
     let mode: String
     let core: Int
     let identity: String
+    var automatic: Bool? = nil
+    var ordinaryPID: Int? = nil
+}
+
+private func isFlClashX(_ app: NSRunningApplication) -> Bool {
+    app.bundleIdentifier == "com.follow.clashx" &&
+        app.bundleURL?.standardizedFileURL.path == "/Applications/FlClashX.app"
 }
 
 enum DailyState: String {
@@ -27,7 +34,7 @@ struct Confirmation {
 
 struct DailyProgress {
     enum Phase { case working, waiting, failed, cancelled }
-    static let titles = ["核对状态", "接通 FlClash", "启用规则", "验证联网"]
+    static let titles = ["核对状态", "接通 FlClashX", "启用规则", "验证联网"]
     var step = 1
     var detail = "正在准备读取防火墙规则。"
     var phase = Phase.working
@@ -58,17 +65,11 @@ final class Controls: ObservableObject {
     private var input: FileHandle?
     private var operation = ""
     private var reading = false
+    private var refreshPending = false
+    private var attemptedAutomaticPID: Int?
     private var generation = 0
     private var lastVerifiedText: String?
     private var logWindow: NSWindow?
-    private var logText: String?
-    private var languageObserver: AnyCancellable?
-
-    init() {
-        languageObserver = Localization.shared.$languageCode.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            self?.updateLog()
-        }
-    }
     private lazy var authorization: NSAppleScript? = {
         guard let text = try? String(contentsOf: resources.appendingPathComponent("Authorize.applescript"), encoding: .utf8) else { return nil }
         return NSAppleScript(source: text)
@@ -88,7 +89,7 @@ final class Controls: ObservableObject {
         }
         switch state {
         case .connected: return "日常保护已开启"
-        case .locked: return "重新接通 FlClash"
+        case .locked: return "重新接通 FlClashX"
         case .off: return "开启日常保护"
         case .unknown: return "开启日常保护"
         }
@@ -109,23 +110,24 @@ final class Controls: ObservableObject {
         if let check = confirmed, !check.detail.isEmpty { return check.detail }
         guard let s = snapshot else { return "正在读取本机状态…" }
         switch s.mode {
-        case "closed": return "FlClash 核心已退出。"
-        case "ordinary": return "FlClash 正以普通身份运行。"
-        case "dedicated": return "FlClash 核心已用专用身份运行。"
+        case "closed": return "FlClashX 核心已退出。"
+        case "ordinary": return "FlClashX 正以普通身份运行。"
+        case "dedicated": return "FlClashX 核心已用专用身份运行。"
         default: return "核心状态暂时无法读取。"
         }
     }
 
-    private func worker(_ action: String) -> Process {
+    private func worker(_ action: String, arguments: [String] = []) -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = ["-I", "-B", "-u", resources.appendingPathComponent("guard-guide").path, "--app", action]
+        p.arguments = ["-I", "-B", "-u", resources.appendingPathComponent("guard-guide").path, "--app", action] + arguments
         p.standardError = FileHandle.nullDevice
         return p
     }
 
     func refresh() {
-        guard !reading, !busy else { return }
+        guard !busy else { return }
+        if reading { refreshPending = true; return }
         reading = true
         let requestGeneration = generation
         let p = worker("snapshot")
@@ -142,8 +144,11 @@ final class Controls: ObservableObject {
             let current = observed
             DispatchQueue.main.async {
                 self.reading = false
-                guard !self.busy, requestGeneration == self.generation else { return }
-                self.update(current)
+                if !self.busy, requestGeneration == self.generation { self.update(current) }
+                if self.refreshPending {
+                    self.refreshPending = false
+                    self.refresh()
+                }
             }
         }
     }
@@ -151,11 +156,29 @@ final class Controls: ObservableObject {
     private func update(_ current: Snapshot?) {
         snapshot = current
         if let check = confirmed, check.snapshot != current { confirmed = nil }
+        if current?.mode == "closed" || current?.automatic == false { attemptedAutomaticPID = nil }
+        DispatchQueue.main.async { [weak self] in self?.reconnectOrdinaryLaunch() }
+    }
+
+    private func reconnectOrdinaryLaunch() {
+        guard approved, !busy, snapshot?.automatic == true,
+              let pid = snapshot?.ordinaryPID, pid != attemptedAutomaticPID else { return }
+        attemptedAutomaticPID = pid
+        start("daily-auto", arguments: [String(pid)])
     }
 
     func invalidateObservation() {
         confirmed = nil
         refresh()
+    }
+
+    func verifyAfterClientExit() {
+        invalidateObservation()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.approved, !self.busy, self.progress == nil,
+                  self.snapshot?.automatic == true, self.snapshot?.mode == "closed" else { return }
+            self.start("status")
+        }
     }
 
     func setConfirmed(_ text: String) {
@@ -181,21 +204,21 @@ final class Controls: ObservableObject {
             state = .unknown
             if text.contains("缺少有效阻断") { detail = "系统未读到有效的公网阻断规则。" }
             else if text.contains("限时试用剩余") { detail = "目前是限时试用。点「开启日常保护」可切换为持续保护。" }
-            else if text.contains("需要复核") || changed { detail = "核心、虚拟网卡或监视器与保护记录不一致。请打开 FlClash 确认 TUN，再点「开启日常保护」。" }
+            else if text.contains("需要复核") || changed { detail = "核心、虚拟网卡或监视器与保护记录不一致。请打开 FlClashX 确认 TUN，再点「开启日常保护」。" }
             else { detail = "系统尚未确认保护已生效。点「开启日常保护」按步骤处理。" }
         }
         confirmed = Confirmation(state: state, time: Date(), snapshot: snapshot, detail: detail)
     }
 
-    func start(_ action: String) {
+    func start(_ action: String, arguments: [String] = []) {
         guard !busy else { return }
         generation += 1
         operation = action
         busy = true
-        progress = action == "daily" ? DailyProgress() : nil
+        progress = action == "daily" || action == "daily-auto" ? DailyProgress() : nil
         lastVerifiedText = nil
         message = action == "status" ? "正在读取防火墙规则…" : "正在处理…"
-        let p = worker(action)
+        let p = worker(action, arguments: arguments)
         let replies = Pipe(), lines = Pipe()
         p.standardInput = replies
         p.standardOutput = lines
@@ -251,10 +274,16 @@ final class Controls: ObservableObject {
             progress?.issue = value
             reply(["ok": true])
         case "admin": administrator(value)
+        case "quit-flclashx":
+            guard operation == "daily-auto", let pid = Int32(value), pid > 0,
+                  Int(pid) == attemptedAutomaticPID,
+                  let client = NSRunningApplication(processIdentifier: pid), isFlClashX(client) else {
+                reply(["ok": false]); return
+            }
+            reply(["ok": client.terminate()])
         case "prompt":
             progress?.phase = .waiting
             progress?.detail = value
-            window?.makeKeyAndOrderFront(nil)
         case "report":
             setConfirmed(value)
             reply(["ok": true])
@@ -271,8 +300,9 @@ final class Controls: ObservableObject {
     }
 
     private func administrator(_ action: String) {
+        let dailyActions: Set<String> = ["status", "preview", "lock", "start", "enable"]
         let allowed: [String: Set<String>] = [
-            "status": ["status"], "daily": ["status","preview","lock","start","enable"],
+            "status": ["status"], "auto-on": ["status"], "daily": dailyActions, "daily-auto": dailyActions,
             "boot-on": ["boot-on","status"], "boot-off": ["boot-off","status"], "recover": ["disable","rollback","status"]
         ]
         guard allowed[operation]?.contains(action) == true else {
@@ -280,6 +310,7 @@ final class Controls: ObservableObject {
         }
         if action != "status" && action != "preview" { lastVerifiedText = nil; confirmed = nil }
         if !approved {
+            if operation == "daily-auto" { reply(["cancelled": true]); return }
             if operation == "recover" {
                 let (outcome, detail) = systemDialog("egress-guard", action)
                 controlResult(action, outcome, detail)
@@ -368,8 +399,8 @@ final class Controls: ObservableObject {
             if code == 0 { progress = nil }
             else {
                 p.phase = code == 2 ? .cancelled : .failed
-                let next = ["再点「重试」核对防火墙。", "请检查 FlClash 的窗口和虚拟网卡（TUN），再点「重试」。",
-                            "请确认 FlClash 已开启虚拟网卡（TUN），再点「重试」。", "请检查 FlClash 节点，再点「重试」。"]
+                let next = ["再点「重试」核对防火墙。", "请检查 FlClashX 的窗口和虚拟网卡（TUN），再点「重试」。",
+                            "请确认 FlClashX 已开启虚拟网卡（TUN），再点「重试」。", "请检查 FlClashX 节点，再点「重试」。"]
                 p.detail = code == 2 ? "本次操作已停止。点「重新开始」可从当前设置继续。" :
                     (p.issue.map { $0.hasSuffix("。") ? $0 : $0 + "。" } ?? "") + (p.issue?.contains("重试") == true ? "" : next[p.step - 1])
                 progress = p
@@ -397,8 +428,8 @@ final class Controls: ObservableObject {
         guard let window = window, !busy else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = L10n.text("解除日常保护和开机保护？")
-        alert.informativeText = L10n.text("应用将能直接访问公网。如果只是 FlClash 掉线，请返回后点「重新接通」。")
+        alert.messageText = L10n.text("解除全部保护并关闭自动重连？")
+        alert.informativeText = L10n.text("应用将能直接访问公网。如果只是 FlClashX 掉线，请返回后点「重新接通」。")
         alert.addButton(withTitle: L10n.text("返回"))
         alert.addButton(withTitle: L10n.text("解除全部保护"))
         alert.beginSheetModal(for: window) { answer in
@@ -412,7 +443,7 @@ final class Controls: ObservableObject {
         guard let window = window, !busy else { return }
         let alert = NSAlert()
         alert.messageText = L10n.text("取消以后开机自动保护？")
-        alert.informativeText = L10n.text("下次登录也会停止自动打开菜单栏 App。本次日常保护继续运行。")
+        alert.informativeText = L10n.text("本次日常保护继续运行。开启自动重连时，登录后仍会自动显示盾牌。")
         alert.addButton(withTitle: L10n.text("返回"))
         alert.addButton(withTitle: L10n.text("取消开机保护"))
         alert.beginSheetModal(for: window) { choice in
@@ -426,10 +457,10 @@ final class Controls: ObservableObject {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
             message = "保护日志暂时无法读取。"; return
         }
-        logText = text
         if logWindow == nil {
             let log = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 440),
                                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            log.title = L10n.text("保护日志")
             log.isReleasedWhenClosed = false
             let scroll = NSScrollView(frame: log.contentView!.bounds)
             scroll.autoresizingMask = [.width, .height]
@@ -445,40 +476,18 @@ final class Controls: ObservableObject {
             log.center()
             logWindow = log
         }
-        updateLog()
+        if let scroll = logWindow?.contentView as? NSScrollView, let view = scroll.documentView as? NSTextView {
+            view.string = L10n.message(text)
+        }
         NSApp.activate(ignoringOtherApps: true)
         logWindow?.makeKeyAndOrderFront(nil)
-    }
-
-    private func updateLog() {
-        guard let log = logWindow, let text = logText,
-              let scroll = log.contentView as? NSScrollView,
-              let view = scroll.documentView as? NSTextView else { return }
-        log.title = L10n.text("保护日志")
-        view.string = L10n.message(text)
     }
 
     func close() { try? input?.close() }
 }
 
-struct LanguagePicker: View {
-    @ObservedObject private var localization = Localization.shared
-
-    var body: some View {
-        Picker(L10n.text("语言"), selection: $localization.preference) {
-            Text(L10n.text("跟随系统")).tag(LanguagePreference.system)
-            Text(L10n.text("language.zh-Hans")).tag(LanguagePreference.zhHans)
-            Text(L10n.text("language.en")).tag(LanguagePreference.english)
-        }
-        .pickerStyle(.menu)
-        .fixedSize()
-        .accessibilityIdentifier("interface-language")
-    }
-}
-
 struct GuardPanel: View {
     @ObservedObject var model: Controls
-    @ObservedObject private var localization = Localization.shared
     private let accent = Color(red: 0.08, green: 0.42, blue: 0.68)
 
     private var stateColor: Color {
@@ -490,8 +499,8 @@ struct GuardPanel: View {
     }
     private var stateExplanation: String {
         switch model.state {
-        case .connected: return "FlClash 掉线后，公网会锁住。"
-        case .locked: return "本机和局域网仍可用。点「重新接通 FlClash」可恢复受保护的上网。"
+        case .connected: return "FlClashX 掉线后，公网会锁住。"
+        case .locked: return "本机和局域网仍可用。点「重新接通 FlClashX」可恢复受保护的上网。"
         case .off: return "应用可以按原来的方式访问公网。"
         case .unknown: return model.confirmed == nil ? "点「开启日常保护」开始，也可先点「刷新状态」查看现状。" : ""
         }
@@ -506,7 +515,6 @@ struct GuardPanel: View {
                     Label(L10n.text("刷新状态"), systemImage: "arrow.clockwise")
                 }.disabled(model.busy)
             }
-            LanguagePicker()
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text(L10n.text("日常保护")).font(.headline)
@@ -577,10 +585,24 @@ struct GuardPanel: View {
                 }.disabled(model.busy || model.snapshot == nil || model.snapshot?.boot == "partial")
                 .fixedSize()
             }.padding(16).background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.text("自动重连")).font(.headline)
+                    Text(L10n.text("登录后监视 FlClashX，打开它时自动接通保护。"))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if model.snapshot?.automatic == true && model.snapshot?.login == false {
+                    Button(L10n.text("补全登录启动")) { model.start("auto-on") }.disabled(model.busy)
+                }
+                Button(L10n.text(model.snapshot?.automatic == true ? "关闭自动重连" : "开启自动重连")) {
+                    model.start(model.snapshot?.automatic == true ? "auto-off" : "auto-on")
+                }.disabled(model.busy || model.snapshot == nil).fixedSize()
+            }.padding(16).background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L10n.text("恢复原来的上网方式")).font(.headline)
-                    Text(L10n.text("解除当前限制，同时取消开机保护。")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(L10n.text("解除当前限制，同时关闭开机保护和自动重连。")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Button(L10n.text("解除全部保护…")) { model.recover() }.disabled(model.busy)
@@ -601,7 +623,7 @@ struct GuardPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(L10n.text("查看日志")) { model.openLog() }.buttonStyle(.link)
             }.frame(minHeight: 32)
-        }.padding(22).frame(width: localization.panelWidth).background(Color(nsColor: .windowBackgroundColor))
+        }.padding(22).frame(width: L10n.panelWidth).background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -611,15 +633,13 @@ enum AppLinks {
 }
 
 struct AboutPanel: View {
-    @ObservedObject private var localization = Localization.shared
-
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
 
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "shield.lefthalf.filled")
                 .font(.system(size: 40)).foregroundStyle(Color(red: 0.08, green: 0.42, blue: 0.68))
-            Text(L10n.text("FlClash 出网保护")).font(.title2.weight(.semibold))
+            Text(L10n.appName).font(.title2.weight(.semibold))
             Text(L10n.text("版本 %@", version)).foregroundStyle(.secondary)
             Text(L10n.text("MIT 许可")).font(.callout).foregroundStyle(.secondary)
             Divider().padding(.vertical, 4)
@@ -633,7 +653,6 @@ struct AboutPanel: View {
 
 struct MenuPanel: View {
     @ObservedObject var model: Controls
-    @ObservedObject private var localization = Localization.shared
     let refresh: () -> Void
     let openPanel: () -> Void
     let showAbout: () -> Void
@@ -641,7 +660,7 @@ struct MenuPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(L10n.text("FlClash 出网保护"), systemImage: "shield.lefthalf.filled").font(.headline)
+            Label(L10n.appName, systemImage: "shield.lefthalf.filled").font(.headline)
             Divider()
             HStack {
                 Text(L10n.text("日常保护"))
@@ -665,7 +684,6 @@ struct MenuPanel: View {
                 Text(L10n.message(model.busy ? "正在读取防火墙规则…" : model.approved ? "点「刷新状态」核对当前规则。" : "首次点「刷新状态」可授权，以后免输密码。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            LanguagePicker()
             Divider()
             HStack(spacing: 10) {
                 Button(action: refresh) { Label(L10n.text("刷新状态"), systemImage: "arrow.clockwise") }
@@ -681,60 +699,52 @@ struct MenuPanel: View {
                 Spacer()
                 Button(L10n.text("关于"), action: showAbout)
             }.font(.caption).buttonStyle(.plain).foregroundStyle(.secondary)
-        }.padding(16).frame(width: localization.menuWidth)
+        }.padding(16).frame(width: L10n.menuWidth)
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     let controls = Controls()
-    var window: NSWindow!
+    private var window: NSWindow?
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
+    private var outsideClickMonitor: Any?
     private var observer: AnyCancellable?
-    private var languageObserver: AnyCancellable?
-    private var aboutItem: NSMenuItem?
     private var aboutWindow: NSWindow?
-    private var quitItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let main = NSMenu(), item = NSMenuItem(), appMenu = NSMenu()
         main.addItem(item); item.submenu = appMenu
-        item.title = L10n.text("FlClash 出网保护")
-        appMenu.title = L10n.text("FlClash 出网保护")
+        item.title = L10n.appName
+        appMenu.title = L10n.appName
         let about = NSMenuItem(title: L10n.text("关于"), action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         appMenu.addItem(about)
         appMenu.addItem(.separator())
-        aboutItem = about
         let quit = NSMenuItem(title: L10n.text("退出出网保护面板"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenu.addItem(quit)
-        quitItem = quit
         NSApp.mainMenu = main
+        installStatusItem()
+        let notifications = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            notifications.addObserver(self, selector: #selector(flclashXChanged(_:)), name: name, object: nil)
+        }
+        controls.openStatus()
+    }
+
+    private func makePanel() -> NSWindow {
         let host = NSHostingController(rootView: GuardPanel(model: controls))
-        window = NSWindow(contentViewController: host)
-        window.title = L10n.text("FlClash 出网保护")
+        let window = NSWindow(contentViewController: host)
+        window.title = L10n.appName
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: Localization.shared.panelWidth, height: 450)
-        window.setContentSize(NSSize(width: Localization.shared.panelWidth, height: max(450, host.view.fittingSize.height)))
+        window.contentMinSize = NSSize(width: L10n.panelWidth, height: 450)
+        window.setContentSize(NSSize(width: L10n.panelWidth, height: max(450, host.view.fittingSize.height)))
         window.setFrameAutosaveName("FlClashEgressGuardPanel")
         window.delegate = self
         controls.window = window
         window.center()
-        installStatusItem()
-        languageObserver = Localization.shared.$languageCode.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            self?.updateLanguage()
-        }
-        let notifications = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            notifications.addObserver(self, selector: #selector(flclashChanged(_:)), name: name, object: nil)
-        }
-        if ProcessInfo.processInfo.arguments.contains("--menu-bar") {
-            controls.refresh()
-        } else {
-            window.makeKeyAndOrderFront(nil)
-            controls.openStatus()
-        }
+        return window
     }
 
     private func installStatusItem() {
@@ -743,17 +753,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(togglePopover)
-            button.setAccessibilityLabel(L10n.text("FlClash 出网保护"))
+            button.setAccessibilityLabel(L10n.appName)
         }
         let panel = MenuPanel(model: controls, refresh: { [weak self] in
-            guard let self = self else { return }
-            self.popover.behavior = .applicationDefined
-            self.controls.start("status")
-        }, openPanel: { [weak self] in self?.openPanel(verify: false) },
+            self?.controls.start("status")
+        }, openPanel: { [weak self] in self?.openPanel() },
            showAbout: { [weak self] in self?.showAbout() }, quit: { NSApp.terminate(nil) })
         popover.contentViewController = NSHostingController(rootView: panel)
         popover.behavior = .transient
         popover.animates = false
+        popover.delegate = self
         observer = controls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.updateIcon()
         }
@@ -769,30 +778,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .off: symbol = "xmark.shield"
         case .unknown: symbol = "exclamationmark.shield"
         }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: L10n.text("FlClash 出网保护"))
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: L10n.appName)
         image?.isTemplate = true
         button.image = image
         let value = L10n.text("日常保护：%@；开机保护：%@", L10n.message(controls.progress?.heading ?? controls.stateTitle), L10n.message(controls.bootLabel))
-        button.toolTip = L10n.text("FlClash 出网保护") + "\n" + value
-        button.setAccessibilityLabel(L10n.text("FlClash 出网保护"))
+        button.toolTip = L10n.appName + "\n" + value
+        button.setAccessibilityLabel(L10n.appName)
         button.setAccessibilityValue(value)
-        if !controls.busy && popover.isShown { popover.behavior = .transient }
-    }
-
-    private func updateLanguage() {
-        window.title = L10n.text("FlClash 出网保护")
-        aboutItem?.title = L10n.text("关于")
-        aboutWindow?.title = L10n.text("关于")
-        quitItem?.title = L10n.text("退出出网保护面板")
-        NSApp.mainMenu?.items.first?.title = L10n.text("FlClash 出网保护")
-        NSApp.mainMenu?.items.first?.submenu?.title = L10n.text("FlClash 出网保护")
-        window.contentMinSize = NSSize(width: Localization.shared.panelWidth, height: 450)
-        if let content = window.contentView {
-            content.layoutSubtreeIfNeeded()
-            window.setContentSize(NSSize(width: Localization.shared.panelWidth, height: max(450, content.fittingSize.height)))
-        }
-        if let content = popover.contentViewController?.view { popover.contentSize = content.fittingSize }
-        updateIcon()
     }
 
     @objc private func showAbout() {
@@ -814,41 +806,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func togglePopover() {
         guard let button = statusItem.button, let content = popover.contentViewController?.view else { return }
         if popover.isShown { popover.performClose(nil); return }
-        // Keep the result on screen if macOS brings its password dialog forward.
-        popover.behavior = .applicationDefined
         // Measure the SwiftUI content before AppKit positions the arrow against the button.
         popover.contentSize = content.fittingSize
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         controls.openStatus()
     }
 
-    @objc private func flclashChanged(_ note: Notification) {
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.bundleURL?.standardizedFileURL.path == "/Applications/FlClash.app" else { return }
-        // Discard stale confirmation on an OS event. There is no UI polling timer.
-        controls.invalidateObservation()
+    func popoverDidShow(_ notification: Notification) {
+        // Some outside clicks do not activate another window, for example on the desktop.
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.popover.performClose(nil)
+        }
     }
 
-    private func openPanel(verify: Bool = true) {
+    func popoverDidClose(_ notification: Notification) {
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+            self.outsideClickMonitor = nil
+        }
+    }
+
+    @objc private func flclashXChanged(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              isFlClashX(app) else { return }
+        if note.name == NSWorkspace.didTerminateApplicationNotification {
+            controls.verifyAfterClientExit()
+        } else {
+            controls.invalidateObservation()
+        }
+    }
+
+    private func openPanel() {
         if popover.isShown { popover.performClose(nil) }
+        let panel = window ?? makePanel()
+        window = panel
         NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        if verify { controls.openStatus() } else { controls.refresh() }
+        panel.makeKeyAndOrderFront(nil)
+        controls.refresh()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        Localization.shared.refreshSystemLanguage()
         if window?.isVisible == true { controls.refresh() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openPanel()
-        return true
+        false
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { controls.close() }
+    func applicationWillTerminate(_ notification: Notification) {
+        popover.close()
+        controls.close()
+    }
 }
 
 let application = NSApplication.shared
 let delegate = AppDelegate()
-application.setActivationPolicy(.regular)
+application.setActivationPolicy(.accessory)
 application.delegate = delegate
 application.run()

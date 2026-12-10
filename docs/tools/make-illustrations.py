@@ -24,7 +24,7 @@ LOGO = IMAGES / "logo.svg"
 SANS = ("-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', "
         "'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif")
 MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"
-APP = "FlClash 出网保护"
+APP = "FlClashX Egress Guard"
 
 
 def esc(s):
@@ -287,18 +287,17 @@ def inline_logo(x, y, size):
 
 T = {
     "en": {
-        "banner_title": "FlClash Egress Guard",
-        "banner_sub": "FlClash 出网保护",
-        "banner_lines": ["A menu-bar kill switch for FlClash on macOS.",
-                         "FlClash drops → internet locks. LAN keeps working."],
+        "banner_title": "FlClashX Egress Guard",
+        "banner_lines": ["A menu-bar kill switch for FlClashX on macOS.",
+                         "FlClashX drops → internet locks. LAN keeps working."],
         "chips": ["macOS 13+", "Apple silicon", "Menu-bar app", "Built-in macOS firewall"],
         "internet": "Internet", "lan": "LAN",
-        "banner_label": "FlClash Egress Guard: a macOS menu-bar kill switch for FlClash",
-        "ov_label": "What FlClash Egress Guard does when FlClash is connected and when it drops",
-        "ov": [("FlClash connected", "Daily protection on",
-                ["Apps reach the internet only through FlClash's TUN.",
+        "banner_label": "FlClashX Egress Guard: a macOS menu-bar kill switch for FlClashX",
+        "ov_label": "What FlClashX Egress Guard does when FlClashX is connected and when it drops",
+        "ov": [("FlClashX connected", "Daily protection on",
+                ["Apps reach the internet only through FlClashX's TUN.",
                  "Anything trying to go around it is dropped."]),
-               ("FlClash quit or TUN down", "Public internet locked",
+               ("FlClashX quit or TUN down", "Public internet locked",
                 ["No silent fallback to a direct connection. LAN,",
                  "printers and localhost keep working; one click reconnects."])],
         "dl_label": "Step 1: download the zip from the latest release and double-click it",
@@ -315,18 +314,17 @@ T = {
                "Allow it in Settings", "Privacy & Security ▸ Open Anyway"],
     },
     "zh-CN": {
-        "banner_title": "FlClash 出网保护",
-        "banner_sub": "FlClash Egress Guard",
-        "banner_lines": ["macOS 菜单栏出网保护：FlClash 掉线，公网立即锁住。",
+        "banner_title": "FlClashX Egress Guard",
+        "banner_lines": ["macOS 菜单栏出网保护：FlClashX 掉线，公网立即锁住。",
                          "局域网、打印机和本机服务照常可用。"],
         "chips": ["macOS 13+", "Apple 芯片", "菜单栏 App", "系统自带防火墙"],
         "internet": "公网", "lan": "局域网",
-        "banner_label": "FlClash 出网保护：macOS 菜单栏的 FlClash 断网保护",
-        "ov_label": "FlClash 出网保护在 FlClash 正常连接和掉线时分别做什么",
-        "ov": [("FlClash 正常连接", "日常保护已开启",
-                ["应用只能经 FlClash 的虚拟网卡上公网，",
+        "banner_label": "FlClashX Egress Guard：macOS 菜单栏的 FlClashX 断网保护",
+        "ov_label": "FlClashX Egress Guard 在 FlClashX 正常连接和掉线时分别做什么",
+        "ov": [("FlClashX 正常连接", "日常保护已开启",
+                ["应用只能经 FlClashX 的虚拟网卡上公网，",
                  "想绕开它的连接一律丢弃。"]),
-               ("FlClash 退出或虚拟网卡掉线", "公网已锁住",
+               ("FlClashX 退出或虚拟网卡掉线", "公网已锁住",
                 ["不会悄悄改成直连。局域网、打印机和",
                  "本机服务照常可用，一键重新接通。"])],
         "dl_label": "第 1 步：从最新发布下载压缩包并双击解压",
@@ -368,10 +366,9 @@ def banner(lang):
     if logo:
         b.append(logo)
     title_size = 46 if lang == "en" else 50
-    b.append(text(tx, 150, s["banner_title"], title_size, 700, "#fff", spacing=-0.4))
-    b.append(text(tx, 192, s["banner_sub"], 25, 600, C["glow"]))
-    b.append(text(tx, 238, s["banner_lines"][0], 20, 400, "#fff", opacity=0.9))
-    b.append(text(tx, 266, s["banner_lines"][1], 20, 400, "#fff", opacity=0.9))
+    b.append(text(tx, 164, s["banner_title"], title_size, 700, "#fff", spacing=-0.4))
+    b.append(text(tx, 214, s["banner_lines"][0], 20, 400, "#fff", opacity=0.9))
+    b.append(text(tx, 242, s["banner_lines"][1], 20, 400, "#fff", opacity=0.9))
     x = tx
     for chip in s["chips"]:
         w = width(chip, 14) + 28
@@ -393,7 +390,7 @@ def banner(lang):
              'stroke-width="2.6" stroke-dasharray="6 8"/>')
     b.append(f'<path d="M{lx + 52} {ly + 14}C{lx + 110} {ly + 40} {rx_ - 120} {ry_ - 10} {rx_ - 44} {ry_ - 2}" '
              f'fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="2.6"/>')
-    b.append(tun_capsule(cap_x, cap_y, "FlClash · TUN", 132, 38, C["glow"], 0.12))
+    b.append(tun_capsule(cap_x, cap_y, "FlClashX · TUN", 132, 38, C["glow"], 0.12))
     b.append(laptop(lx, ly, 1.0, "#fff", "#fff", 0.06, "#fff"))
     b.append(globe(gx, gy, 38, "#fff", "#fff", 0.06))
     b.append(router(rx_, ry_, 1.0, "#fff", C["glow"], "#fff", 0.06))
@@ -433,12 +430,12 @@ def overview(lang):
             b.append(f'<path d="{route}" fill="none" stroke="{C["bright"]}" stroke-width="3"/>')
             b.append(f'<path class="fcg-flow" d="{route}" fill="none" stroke="#fff" stroke-width="3" '
                      'stroke-dasharray="2 14" stroke-linecap="round"/>')
-            b.append(tun_capsule(cx, cy, "FlClash · TUN", 124, 34, C["bright"], 0.12, C["deep"]))
+            b.append(tun_capsule(cx, cy, "FlClashX · TUN", 124, 34, C["bright"], 0.12, C["deep"]))
             b.append(check_badge(gx - 24, gy - 26, 10))
         else:
             b.append(f'<path d="M{mx + 30} {my - 34}C{mx + 40} {cy} {cx - 100} {cy} {cx - 62} {cy}" fill="none" '
                      f'stroke="{C["muted"]}" stroke-opacity=".5" stroke-width="2.6" stroke-dasharray="5 7"/>')
-            b.append(tun_capsule(cx, cy, "FlClash · TUN", 124, 34, C["muted"], 0.06, C["muted"], faded=True))
+            b.append(tun_capsule(cx, cy, "FlClashX · TUN", 124, 34, C["muted"], 0.06, C["muted"], faded=True))
             b.append(cross_badge(cx + 60, cy - 16, 10, C["muted"]))
             b.append(f'<path d="M{mx + 50} {my - 2}L{gx - 32} {gy + 18}" stroke="{C["muted"]}" '
                      'stroke-opacity=".55" stroke-width="2.6" stroke-dasharray="5 7"/>')
@@ -468,7 +465,7 @@ def install_download(lang):
     b.append(text(52, 98, s["dl"][0] + " · v1.1.0", 13, 600, C["muted"]))
     b.append(f'<rect x="52" y="112" width="320" height="64" rx="10" fill="{C["paper"]}" stroke="{C["line"]}"/>')
     b.append(zip_file(64, 120, 0.62))
-    b.append(text(110, 140, "FlClash-Egress-Guard-", 13, 600, C["ink"], mono=True))
+    b.append(text(110, 140, "FlClashX-Egress-Guard-", 13, 600, C["ink"], mono=True))
     b.append(text(110, 158, "macOS-arm64.zip", 13, 600, C["ink"], mono=True))
     b.append(f'<circle cx="346" cy="144" r="16" fill="{C["accent"]}"/>'
              '<path d="M346 135v15M339.5 144l6.5 6.5 6.5-6.5" fill="none" stroke="#fff" stroke-width="2.6" '
@@ -480,7 +477,7 @@ def install_download(lang):
     b.append(zip_file(512, 72, 1.0))
     b.append(cursor(554, 104, 1.05))
     b.append(text(544, 186, s["dl"][2], 14, 600, C["ink"], "middle"))
-    b.append(text(544, 206, "FlClash-Egress-Guard-macOS-arm64.zip", 11, 500, C["muted"], "middle", mono=True))
+    b.append(text(544, 206, "FlClashX-Egress-Guard-macOS-arm64.zip", 11, 500, C["muted"], "middle", mono=True))
     b.append(arrow(636, 118, 708))
     b.append(f'<g filter="url(#fcg-shadow)">{app_icon(760, 58, 96)}</g>')
     b.append(text(808, 186, s["dl"][3], 14, 600, C["ink"], "middle"))

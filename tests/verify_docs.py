@@ -22,7 +22,7 @@ for name in ("README.md", "README.zh-CN.md"):
         if path.suffix == ".svg":
             ET.parse(path)
         if path.name.startswith(("ui-", "menubar-")):
-            assert (".en." in path.name) == (name == "README.md"), f"{name}: wrong language asset: {source}"
+            assert ".en." in path.name, f"{name}: wrong language asset: {source}"
         checked += 1
     assert any(s.endswith(".gif") for s in local), f"{name}: demonstration GIF missing"
 print(f"PASS: {checked} local README image references exist with exact case and correct language")

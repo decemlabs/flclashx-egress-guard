@@ -33,7 +33,6 @@ enum Target { case refresh, primary, secondary, boot, recover, authLink, logLink
 final class ScreenshotRenderer {
     let out: URL
     let annotation: NSColor
-    let suffix: String
     let scale: CGFloat = 2
     // A fixed, obviously illustrative time: 09:41.
     let sampleTime: Date = {
@@ -44,7 +43,6 @@ final class ScreenshotRenderer {
 
     init(out: URL, palette: Palette) {
         self.out = out
-        suffix = Localization.shared.languageCode == "en" ? ".en" : ""
         annotation = Palette.color(palette.annotation)
     }
 
@@ -65,7 +63,7 @@ final class ScreenshotRenderer {
 
     func filename(_ name: String) -> String {
         let url = URL(fileURLWithPath: name)
-        return url.deletingPathExtension().lastPathComponent + suffix + "." + url.pathExtension
+        return url.deletingPathExtension().lastPathComponent + ".en." + url.pathExtension
     }
 
     // MARK: Sample states
@@ -87,7 +85,7 @@ final class ScreenshotRenderer {
             m.snapshot = snapshot(boot: boot, mode: "dedicated")
             m.confirmed = Confirmation(state: .connected, time: sampleTime, snapshot: m.snapshot,
                                        detail: "防火墙已确认专用核心、监视器和虚拟网卡（utun4）。")
-            m.message = "日常保护已开启，Google 和抖音均可访问。"
+            m.message = "日常保护已开启，公网 HTTPS 连接已验证。"
         }
     }
 
@@ -98,10 +96,10 @@ final class ScreenshotRenderer {
     func capturePanel(_ model: Controls) -> (NSBitmapImageRep, NSSize, [Target: NSRect]) {
         let host = NSHostingController(rootView: GuardPanel(model: model).environment(\.controlActiveState, .key))
         let window = ActiveLookingWindow(contentViewController: host)
-        window.title = L10n.text("FlClash 出网保护")
+        window.title = L10n.appName
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.appearance = NSAppearance(named: .aqua)
-        let width = Localization.shared.panelWidth
+        let width = L10n.panelWidth
         window.contentMinSize = NSSize(width: width, height: 450)
         window.setContentSize(NSSize(width: width, height: max(450, host.view.fittingSize.height)))
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
@@ -123,15 +121,12 @@ final class ScreenshotRenderer {
         walk(host.view)
         let order: (NSRect, NSRect) -> Bool = { $0.maxY != $1.maxY ? $0.maxY > $1.maxY : $0.minX < $1.minX }
         rings.sort(by: order); links.sort(by: order)
-        // The second focus ring belongs to the language picker below Refresh.
-        // It is not one of the tutorial’s protection actions.
-        if rings.count >= 5 { rings.remove(at: 1) }
         var targets: [Target: NSRect] = [:]
-        if rings.count >= 4 {
+        if rings.count >= 5 {
             targets[.refresh] = rings[0]
             targets[.primary] = rings[1]
-            if rings.count >= 5 { targets[.secondary] = rings[2] }
-            targets[.boot] = rings[rings.count - 2]
+            if rings.count >= 6 { targets[.secondary] = rings[2] }
+            targets[.boot] = rings[rings.count - 3]
             targets[.recover] = rings[rings.count - 1]
         }
         if links.count >= 2 { targets[.authLink] = links[0]; targets[.logLink] = links[links.count - 1] }
@@ -303,20 +298,20 @@ final class ScreenshotRenderer {
     }
 
     func run() {
-        // 1. First launch: not yet authorised, FlClash running the ordinary way.
+        // 1. First launch: not yet authorised, FlClashX running the ordinary way.
         let firstRun = model { m in
             m.approved = false
             m.snapshot = snapshot(boot: "off", mode: "ordinary")
         }
         panel("ui-first-run.png", firstRun, highlight: [(.authLink, 1), (.primary, 2)])
 
-        // 2. Daily protection, step 2 waiting for the user to quit FlClash once.
+        // 2. Daily protection, step 2 waiting for the user to quit FlClashX once.
         let waiting = model { m in
             m.approved = true
             m.snapshot = snapshot(boot: "off", mode: "ordinary")
             m.busy = true
             m.message = "日常保护 · 切换前锁住公网 通过"
-            m.progress = DailyProgress(step: 2, detail: "请点菜单栏的 FlClash 图标，选「退出」。图标消失后回到这里点「继续」。公网已锁住。",
+            m.progress = DailyProgress(step: 2, detail: "请点菜单栏的 FlClashX 图标，选「退出」。图标消失后回到这里点「继续」。公网已锁住。",
                                        phase: .waiting)
         }
         panel("ui-step-waiting.png", waiting, highlight: [(.primary, nil)])
@@ -326,7 +321,7 @@ final class ScreenshotRenderer {
         // 4. Optional boot protection.
         panel("ui-boot.png", connected(boot: "off"), highlight: [(.boot, nil)])
 
-        // 5. FlClash quit: public internet locked, LAN still fine.
+        // 5. FlClashX quit: public internet locked, LAN still fine.
         let locked = model { m in
             m.approved = true
             m.snapshot = snapshot(boot: "on", mode: "closed")
@@ -352,9 +347,7 @@ final class ScreenshotRenderer {
 
 MainActor.assumeIsolated {
     let args = CommandLine.arguments
-    guard args.count >= 4 else { print("usage: render <out-dir> <palette.json> <en|zh-Hans>"); exit(2) }
-    Localization.shared.configure(resources: Bundle.main, defaults: nil)
-    Localization.shared.preference = args[3] == "en" ? .english : .zhHans
+    guard args.count == 3 else { print("usage: render <out-dir> <palette.json>"); exit(2) }
     NSApplication.shared.setActivationPolicy(.prohibited)
     NSApp.appearance = NSAppearance(named: .aqua)
     let palette = try! JSONDecoder().decode(Palette.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))

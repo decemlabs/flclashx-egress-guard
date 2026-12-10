@@ -1,8 +1,23 @@
 # Changelog
 
-All notable changes to FlClash Egress Guard are documented in this file.
+All notable changes to FlClashX Egress Guard are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Optional automatic reconnect follows manual and login launches of FlClashX, including after a crash.
+
+### Changed
+
+- The app, bundle and distribution are named FlClashX Egress Guard.
+- Guard launches as a menu-bar app. The settings window opens from the shield menu on request.
+- The shield menu closes on outside clicks even while a status check is running.
+- The app uses English throughout its interface and log viewer.
+- The macOS guard targets FlClashX 0.5 exclusively. It verifies the privileged `FlClashCore` installed by FlClashX when TUN is authorized.
+- The connectivity wizard accepts one public HTTPS response from Cloudflare or Google. The boot lock check still requires both targets to be unreachable.
 
 ## [1.2.0] - 2026-11-17
 

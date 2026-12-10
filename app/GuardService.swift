@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-@objc(FlClashGuardControl)
+@objc(FlClashXGuardControl)
 protocol GuardServiceProtocol {
     func perform(_ action: String, reply: @escaping (Int32, String) -> Void)
 }
