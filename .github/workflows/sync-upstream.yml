@@ -1,0 +1,149 @@
+name: Sync upstream Guard
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sync-upstream-guard
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/madgiraffe1/flclash-egress-guard.git
+
+jobs:
+  prepare:
+    name: Check upstream and update main
+    if: github.repository == 'decemlabs/flclashx-egress-guard' && github.ref == 'refs/heads/flclashx'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      upstream: ${{ steps.compare.outputs.upstream }}
+      candidate: ${{ steps.compare.outputs.candidate }}
+      update: ${{ steps.compare.outputs.update }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          fetch-tags: false
+      - name: Compare original and fork
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags "$UPSTREAM_URL" refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+
+          if ! git merge-base --is-ancestor origin/main "$upstream"; then
+            echo "::error::The fork's main cannot be fast-forwarded to upstream. Check both histories."
+            exit 1
+          fi
+          if [ "$(git rev-parse origin/main)" != "$upstream" ]; then
+            git push origin "$upstream:refs/heads/main"
+          fi
+
+          candidate=$(sh .github/upstream-candidate.sh "$GITHUB_SHA" "$upstream")
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          if [ "$candidate" = "$GITHUB_SHA" ]; then
+            echo 'The fork already contains upstream main.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          branch="sync/upstream-$candidate"
+          review=$(gh pr list --repo "$GITHUB_REPOSITORY" --base flclashx --head "$branch" \
+            --state all --json url --jq '.[0].url // empty')
+          if [ -n "$review" ]; then
+            printf 'This update already has a pull request: %s\n' "$review" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo 'update=true' >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Test and build on macOS
+    needs: prepare
+    if: needs.prepare.outputs.update == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          fetch-tags: false
+          persist-credentials: false
+      - name: Check out the candidate
+        env:
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          git fetch --no-tags "$UPSTREAM_URL" "$UPSTREAM_SHA"
+          candidate=$(sh .github/upstream-candidate.sh "$GITHUB_SHA" "$UPSTREAM_SHA")
+          if [ "$candidate" != "$CANDIDATE_SHA" ]; then
+            echo '::error::The candidate differs from the prepared merge.'
+            exit 1
+          fi
+          git switch --detach "$candidate"
+      - name: Run existing project checks
+        run: sh tests/check.sh
+      - name: Build and verify the Guard app
+        run: |
+          app="$RUNNER_TEMP/FlClashX Egress Guard.app"
+          sh app/build.sh "$app"
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/FlClashXGuard")" = arm64
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/FlClashX-Egress-Guard-macOS-arm64.zip"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: FlClashX-Egress-Guard-macOS-arm64
+          path: ${{ runner.temp }}/FlClashX-Egress-Guard-macOS-arm64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Open a pull request for the checked update
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.update == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          fetch-tags: false
+      - name: Publish the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          git fetch --no-tags "$UPSTREAM_URL" "$UPSTREAM_SHA"
+          candidate=$(sh .github/upstream-candidate.sh "$GITHUB_SHA" "$UPSTREAM_SHA")
+          if [ "$candidate" != "$CANDIDATE_SHA" ]; then
+            echo '::error::The merge differs from the tested commit.'
+            exit 1
+          fi
+
+          git fetch --no-tags origin refs/heads/flclashx
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            echo '::error::flclashx moved during verification. Start a new run to test against its current head.'
+            exit 1
+          fi
+
+          branch="sync/upstream-$candidate"
+          git push origin "$candidate:refs/heads/$branch"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body=$(printf 'Merges original Guard commit `%s` into `flclashx`.\n\nThe repository tests, Apple Silicon build, and macOS signature check passed. The ZIP is attached to the [workflow run](%s).\n\nReview the merge before installing. Firewall behavior and reconnect still need a live FlClashX check on macOS.' "$UPSTREAM_SHA" "$run_url")
+          review=$(gh pr create --repo "$GITHUB_REPOSITORY" --base flclashx --head "$branch" \
+            --title "Merge upstream Guard ${UPSTREAM_SHA:0:12}" --body "$body")
+          printf 'Checked upstream update: %s\n' "$review" >> "$GITHUB_STEP_SUMMARY"
